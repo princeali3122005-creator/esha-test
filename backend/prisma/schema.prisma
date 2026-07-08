@@ -1,0 +1,47 @@
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           Int           @id @default(autoincrement())
+  email        String        @unique
+  password     String
+  name         String
+  credits      Int           @default(50)
+  role         String        @default("USER") // "USER" or "ADMIN"
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  jobs         VideoJob[]
+  transactions Transaction[]
+}
+
+model VideoJob {
+  id         String   @id @default(uuid())
+  prompt     String
+  type       String   // "TEXT_TO_VIDEO" or "IMAGE_TO_VIDEO"
+  imageInput String?  // File path or URL
+  videoUrl   String?  // Generated video URL or local file path
+  status     String   // "PENDING", "PROCESSING", "COMPLETED", "FAILED"
+  ratio      String   @default("16:9")
+  duration   Int      @default(5)
+  error      String?
+  createdAt  DateTime @default(now())
+  userId     Int
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Transaction {
+  id              String   @id @default(uuid())
+  amount          Float
+  credits         Int
+  status          String   // "PENDING", "COMPLETED", "FAILED"
+  stripeSessionId String?  @unique
+  createdAt       DateTime @default(now())
+  userId          Int
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
