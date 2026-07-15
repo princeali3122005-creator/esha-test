@@ -1,135 +1,172 @@
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import Stripe from 'stripe';
 import prisma from '../utils/db.js';
+import { authenticateToken } from '../middleware/auth.js';
 
 const router = express.Router();
 
-// Credit packages available for purchase
-const PACKAGES = [
-  { id: 'starter',  credits: 100,  price: 4.99,  label: 'Starter' },
-  { id: 'pro',      credits: 300,  price: 12.99, label: 'Pro' },
-  { id: 'premium',  credits: 1000, price: 39.99, label: 'Premium' },
-];
+const STRIPE_SECRET = process.env.STRIPE_SECRET_KEY;
+const stripe = STRIPE_SECRET ? new Stripe(STRIPE_SECRET) : null;
 
-// ── GET /api/payments/packages ─────────────────────────────────────────────
-router.get('/packages', (_req, res) => res.json({ packages: PACKAGES }));
+// Plans pricing and credit payout mapping
+const PLANS = {
+  basic: { name: 'Starter Pack', price: 9.99, credits: 100 },
+  pro: { name: 'Creator Pro', price: 19.99, credits: 250 },
+  mega: { name: 'Studio Bundle', price: 49.99, credits: 700 }
+};
 
-// ── POST /api/payments/checkout ───────────────────────────────────────────
-// In mock mode: immediately grants credits without Stripe.
-// In production: create a Stripe Checkout session and return the URL.
-router.post('/checkout', authenticateToken, async (req, res) => {
-  const { packageId } = req.body;
-  const pkg = PACKAGES.find((p) => p.id === packageId);
-  if (!pkg) return res.status(400).json({ error: 'Invalid package' });
+// Initiate Stripe Checkout session
+router.post('/checkout-session', authenticateToken, async (req, res) => {
+  const { planId } = req.body;
+  const userId = req.user.id;
+  const plan = PLANS[planId];
 
-  const isMock = process.env.API_MODE === 'MOCK';
+  if (!plan) {
+    return res.status(400).json({ error: 'Invalid plan selected' });
+  }
 
   try {
-    if (isMock) {
-      // Mock: award credits right away
-      const [tx, user] = await prisma.$transaction([
-        prisma.transaction.create({
-          data: {
-            amount: pkg.price,
-            credits: pkg.credits,
-            status: 'COMPLETED',
-            userId: req.user.id,
-          },
-        }),
-        prisma.user.update({
-          where: { id: req.user.id },
-          data: { credits: { increment: pkg.credits } },
-          select: { id: true, credits: true },
-        }),
-      ]);
-      return res.json({ success: true, transaction: tx, newCredits: user.credits });
+    // If Stripe is not configured, send warning
+    if (!stripe) {
+      return res.status(501).json({ 
+        error: 'Stripe is not configured. Please use the Mock Purchase option on the front-end.' 
+      });
     }
 
-    // Production Stripe path (stubbed)
-    const stripe = (await import('stripe')).default(process.env.STRIPE_SECRET_KEY);
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+
     const session = await stripe.checkout.sessions.create({
       payment_method_types: ['card'],
-      line_items: [{
-        price_data: {
-          currency: 'usd',
-          unit_amount: Math.round(pkg.price * 100),
-          product_data: { name: `${pkg.label} – ${pkg.credits} Credits` },
-        },
-        quantity: 1,
-      }],
+      line_items: [
+        {
+          price_data: {
+            currency: 'usd',
+            product_data: {
+              name: plan.name,
+              description: `AI Video Generator - Purchase ${plan.credits} Credits`
+            },
+            unit_amount: Math.round(plan.price * 100) // cents
+          },
+          quantity: 1
+        }
+      ],
       mode: 'payment',
-      success_url: `${process.env.FRONTEND_URL}/dashboard?payment=success`,
-      cancel_url:  `${process.env.FRONTEND_URL}/pricing?payment=cancelled`,
-      metadata: { userId: String(req.user.id), packageId: pkg.id, credits: String(pkg.credits) },
+      success_url: `${frontendUrl}/dashboard?payment=success&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${frontendUrl}/pricing?payment=cancel`,
+      client_reference_id: String(userId),
+      metadata: {
+        planId,
+        credits: String(plan.credits)
+      }
     });
 
+    // Create a pending transaction
     await prisma.transaction.create({
       data: {
-        amount: pkg.price,
-        credits: pkg.credits,
+        id: session.id,
+        amount: plan.price,
+        credits: plan.credits,
         status: 'PENDING',
         stripeSessionId: session.id,
-        userId: req.user.id,
-      },
+        userId
+      }
     });
 
-    res.json({ checkoutUrl: session.url });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Checkout failed' });
+    res.json({ sessionId: session.id, url: session.url });
+  } catch (error) {
+    console.error('Stripe session creation error:', error);
+    res.status(500).json({ error: 'Failed to create checkout session' });
   }
 });
 
-// ── POST /api/payments/webhook ─────────────────────────────────────────────
-// Stripe webhook — fulfils credits after payment confirmation
+// Stripe Webhook handler
 router.post('/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
-  const sig = req.headers['stripe-signature'];
-  const secret = process.env.STRIPE_WEBHOOK_SECRET;
+  const signature = req.headers['stripe-signature'];
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
 
-  if (!secret) return res.status(500).json({ error: 'Webhook secret not configured' });
+  if (!stripe || !webhookSecret || !signature) {
+    return res.status(400).json({ error: 'Webhooks unconfigured or signature missing' });
+  }
 
   let event;
   try {
-    const stripe = (await import('stripe')).default(process.env.STRIPE_SECRET_KEY);
-    event = stripe.webhooks.constructEvent(req.body, sig, secret);
-  } catch {
-    return res.status(400).json({ error: 'Invalid webhook signature' });
+    event = stripe.webhooks.constructEvent(req.body, signature, webhookSecret);
+  } catch (err) {
+    console.error('Webhook signature verification failed:', err.message);
+    return res.status(400).send(`Webhook Error: ${err.message}`);
   }
 
   if (event.type === 'checkout.session.completed') {
     const session = event.data.object;
-    const { userId, credits } = session.metadata;
+    const userId = parseInt(session.client_reference_id);
+    const creditsToGrant = parseInt(session.metadata.credits);
 
     try {
       await prisma.$transaction([
-        prisma.transaction.updateMany({
-          where: { stripeSessionId: session.id },
-          data: { status: 'COMPLETED' },
-        }),
+        // Update user credits
         prisma.user.update({
-          where: { id: parseInt(userId) },
-          data: { credits: { increment: parseInt(credits) } },
+          where: { id: userId },
+          data: { credits: { increment: creditsToGrant } }
         }),
+        // Update transaction status
+        prisma.transaction.update({
+          where: { stripeSessionId: session.id },
+          data: { status: 'COMPLETED' }
+        })
       ]);
-    } catch (err) {
-      console.error('Webhook fulfilment error:', err);
+      console.log(`Payment webhook successfully granted ${creditsToGrant} credits to user ID ${userId}`);
+    } catch (transactionErr) {
+      console.error('Database transaction error processing Stripe webhook:', transactionErr);
+      return res.status(500).send('Database write failed');
     }
   }
 
   res.json({ received: true });
 });
 
-// ── GET /api/payments/history ──────────────────────────────────────────────
-router.get('/history', authenticateToken, async (req, res) => {
+// Mock credit top-up endpoint for instant evaluation without setting up Stripe keys
+router.post('/mock-purchase', authenticateToken, async (req, res) => {
+  const { planId } = req.body;
+  const userId = req.user.id;
+  const plan = PLANS[planId];
+
+  if (!plan) {
+    return res.status(400).json({ error: 'Invalid plan selected' });
+  }
+
   try {
-    const transactions = await prisma.transaction.findMany({
-      where: { userId: req.user.id },
-      orderBy: { createdAt: 'desc' },
+    const transactionId = 'mock-txn-' + Math.random().toString(36).substring(2, 15);
+
+    // Apply credits and record transaction directly
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { id: userId },
+        data: { credits: { increment: plan.credits } }
+      }),
+      prisma.transaction.create({
+        data: {
+          id: transactionId,
+          amount: plan.price,
+          credits: plan.credits,
+          status: 'COMPLETED',
+          stripeSessionId: transactionId,
+          userId
+        }
+      })
+    ]);
+
+    const updatedUser = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { credits: true }
     });
-    res.json({ transactions });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Failed to fetch history' });
+
+    res.json({
+      message: `Mock transaction successful! Added ${plan.credits} credits.`,
+      credits: updatedUser.credits
+    });
+  } catch (error) {
+    console.error('Mock purchase failed:', error);
+    res.status(500).json({ error: 'Mock transaction execution failed' });
   }
 });
 
