@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../context/AuthContext';
 import { 
-  Sparkles, Image as ImageIcon, Video, Film, AspectRatio, Clock, 
+  Sparkles, Image as ImageIcon, Video, Film, Monitor, Clock, 
   Upload, Send, RefreshCw, Eye, Download, Share2, Clipboard, Loader2, Check
 } from 'lucide-react';
 
@@ -13,7 +13,7 @@ export default function Dashboard() {
   const router = useRouter();
 
   // Active generating tab
-  const [activeTab, setActiveTab] = useState('text'); // 'text' or 'image'
+  const [activeTab, setActiveTab] = useState('text'); // 'text', 'image', or 'text-to-image'
 
   // Input states
   const [prompt, setPrompt] = useState('');
@@ -118,7 +118,7 @@ export default function Dashboard() {
       formData.append('prompt', prompt);
       formData.append('ratio', ratio);
       formData.append('duration', duration);
-      formData.append('type', activeTab === 'image' ? 'IMAGE_TO_VIDEO' : 'TEXT_TO_VIDEO');
+      formData.append('type', activeTab === 'text-to-image' ? 'TEXT_TO_IMAGE' : activeTab === 'image' ? 'IMAGE_TO_VIDEO' : 'TEXT_TO_VIDEO');
       
       if (activeTab === 'image' && imageFile) {
         formData.append('image', imageFile);
@@ -227,6 +227,26 @@ export default function Dashboard() {
             >
               <ImageIcon size={16} /> Image-to-Video
             </button>
+            <button
+              onClick={() => { setActiveTab('text-to-image'); setError(''); }}
+              style={{
+                flex: 1,
+                padding: '10px',
+                borderRadius: 'var(--radius-sm)',
+                border: 'none',
+                background: activeTab === 'text-to-image' ? 'var(--grad-primary)' : 'transparent',
+                color: activeTab === 'text-to-image' ? '#fff' : 'var(--text-muted)',
+                fontWeight: '600',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+                transition: 'var(--transition)'
+              }}
+            >
+              <ImageIcon size={16} /> Text-to-Image
+            </button>
           </div>
 
           {/* Image Drag & Drop (Only for Image-to-Video) */}
@@ -301,7 +321,9 @@ export default function Dashboard() {
               rows={4}
               placeholder={activeTab === 'text' 
                 ? "Describe the video you want to generate. E.g. 'A slow cinematic pan of a gorgeous space station orbiting a blue planet, hyper-detailed, sci-fi'" 
-                : "Describe how you want to animate the image. E.g. 'Animate the waves crashing against the rocks with mist rising, slow motion, detailed'"
+                : activeTab === 'text-to-image'
+                  ? "Describe the image you want to generate. E.g. 'A gorgeous space station orbiting a blue planet, hyper-detailed, sci-fi'"
+                  : "Describe how you want to animate the image. E.g. 'Animate the waves crashing against the rocks with mist rising, slow motion, detailed'"
               }
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
@@ -311,10 +333,10 @@ export default function Dashboard() {
           </div>
 
           {/* Aspect Ratio and Duration Controls */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: activeTab === 'text-to-image' ? '1fr' : '1fr 1fr', gap: '16px' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <label style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <AspectRatio size={14} /> Aspect Ratio
+                <Monitor size={14} /> Aspect Ratio
               </label>
               <select 
                 value={ratio} 
@@ -328,20 +350,22 @@ export default function Dashboard() {
               </select>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <label style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Clock size={14} /> Duration
-              </label>
-              <select 
-                value={duration} 
-                onChange={(e) => setDuration(e.target.value)} 
-                className="glass-input"
-                style={{ width: '100%', background: 'var(--bg-secondary)', cursor: 'pointer' }}
-              >
-                <option value="5">5 Seconds</option>
-                <option value="10">10 Seconds (Pro)</option>
-              </select>
-            </div>
+            {activeTab !== 'text-to-image' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <label style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Clock size={14} /> Duration
+                </label>
+                <select 
+                  value={duration} 
+                  onChange={(e) => setDuration(e.target.value)} 
+                  className="glass-input"
+                  style={{ width: '100%', background: 'var(--bg-secondary)', cursor: 'pointer' }}
+                >
+                  <option value="5">5 Seconds</option>
+                  <option value="10">10 Seconds (Pro)</option>
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Errors/Success alerts */}
@@ -361,7 +385,7 @@ export default function Dashboard() {
               </>
             ) : (
               <>
-                <Send size={16} /> Generate Video (10 Credits)
+                <Send size={16} /> Generate {activeTab === 'text-to-image' ? 'Image' : 'Video'} (10 Credits)
               </>
             )}
           </button>
@@ -414,7 +438,11 @@ export default function Dashboard() {
                       border: '1px solid rgba(255,255,255,0.05)'
                     }}>
                       {job.status === 'COMPLETED' ? (
-                        <video src={job.videoUrl} muted style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                        job.type === 'TEXT_TO_IMAGE' ? (
+                          <img src={job.videoUrl} style={{ width: '100%', height: '100%', objectFit: 'cover' }} alt={job.prompt} />
+                        ) : (
+                          <video src={job.videoUrl} muted style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                        )
                       ) : isProcessing ? (
                         <Loader2 className="animate-spin" size={20} color="var(--color-primary)" />
                       ) : (
@@ -437,10 +465,10 @@ export default function Dashboard() {
                       
                       <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                         <span className="badge-neon" style={{ fontSize: '0.65rem', padding: '2px 6px', background: 'rgba(255,255,255,0.05)', color: 'var(--text-muted)' }}>
-                          {job.type === 'IMAGE_TO_VIDEO' ? 'Img-to-Vid' : 'Txt-to-Vid'}
+                          {job.type === 'IMAGE_TO_VIDEO' ? 'Img-to-Vid' : job.type === 'TEXT_TO_IMAGE' ? 'Txt-to-Img' : 'Txt-to-Vid'}
                         </span>
                         <span style={{ fontSize: '0.75rem', color: 'var(--text-dark)' }}>
-                          {job.ratio} • {job.duration}s
+                          {job.ratio} {job.type !== 'TEXT_TO_IMAGE' && `• ${job.duration}s`}
                         </span>
                       </div>
                     </div>
@@ -505,13 +533,21 @@ export default function Dashboard() {
           }}>
             {/* Video Viewport */}
             <div style={{ position: 'relative', width: '100%', aspectRatio: selectedJob.ratio === '9:16' ? '9/16' : selectedJob.ratio === '1:1' ? '1/1' : '16/9', background: '#000', maxHeight: '50vh', display: 'flex', justifyContent: 'center' }}>
-              <video 
-                src={selectedJob.videoUrl} 
-                controls 
-                autoPlay 
-                loop
-                style={{ width: '100%', height: '100%', objectFit: 'contain' }} 
-              />
+              {selectedJob.type === 'TEXT_TO_IMAGE' ? (
+                <img 
+                  src={selectedJob.videoUrl} 
+                  alt={selectedJob.prompt}
+                  style={{ width: '100%', height: '100%', objectFit: 'contain' }} 
+                />
+              ) : (
+                <video 
+                  src={selectedJob.videoUrl} 
+                  controls 
+                  autoPlay 
+                  loop
+                  style={{ width: '100%', height: '100%', objectFit: 'contain' }} 
+                />
+              )}
             </div>
 
             {/* Content Metadata */}
@@ -532,13 +568,13 @@ export default function Dashboard() {
                 <div style={{ display: 'flex', gap: '12px' }}>
                   <a 
                     href={selectedJob.videoUrl} 
-                    download={`aura-video-${selectedJob.id}.mp4`}
+                    download={selectedJob.type === 'TEXT_TO_IMAGE' ? `aura-image-${selectedJob.id}.png` : `aura-video-${selectedJob.id}.mp4`}
                     target="_blank"
                     rel="noreferrer"
                     className="btn-primary" 
                     style={{ padding: '10px 16px', fontSize: '0.85rem' }}
                   >
-                    <Download size={14} /> Download MP4
+                    <Download size={14} /> {selectedJob.type === 'TEXT_TO_IMAGE' ? 'Download Image' : 'Download MP4'}
                   </a>
                   
                   <button 

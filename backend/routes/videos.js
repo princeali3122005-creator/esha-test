@@ -64,6 +64,33 @@ const MOCK_VIDEOS = [
 
 const DEFAULT_MOCK_VIDEO = 'https://assets.mixkit.co/videos/preview/mixkit-abstract-render-of-liquid-gold-flowing-44018-large.mp4';
 
+const MOCK_IMAGES = [
+  {
+    keywords: ['cyberpunk', 'neon', 'city', 'future', 'sci-fi'],
+    url: 'https://images.unsplash.com/photo-1515630278258-407f66498911?w=800&q=80'
+  },
+  {
+    keywords: ['space', 'galaxy', 'planet', 'star', 'astronaut'],
+    url: 'https://images.unsplash.com/photo-1462331940025-496dfbfc7564?w=800&q=80'
+  },
+  {
+    keywords: ['nature', 'forest', 'tree', 'mountain', 'water'],
+    url: 'https://images.unsplash.com/photo-1472214103451-9374bd1c798e?w=800&q=80'
+  }
+];
+
+const DEFAULT_MOCK_IMAGE = 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&q=80';
+
+function getMockImageByPrompt(prompt) {
+  const cleanPrompt = prompt.toLowerCase();
+  for (const item of MOCK_IMAGES) {
+    if (item.keywords.some(keyword => cleanPrompt.includes(keyword))) {
+      return item.url;
+    }
+  }
+  return DEFAULT_MOCK_IMAGE;
+}
+
 function getMockVideoByPrompt(prompt) {
   const cleanPrompt = prompt.toLowerCase();
   for (const item of MOCK_VIDEOS) {
@@ -109,7 +136,7 @@ router.post('/generate', authenticateToken, upload.single('image'), async (req, 
         imageInput: imageInputPath,
         status: 'PENDING',
         ratio: ratio || '16:9',
-        duration: parseInt(duration) || 5,
+        duration: type === 'TEXT_TO_IMAGE' ? 0 : (parseInt(duration) || 5),
         userId
       }
     });
@@ -218,13 +245,15 @@ async function triggerVideoGeneration(jobId) {
           const currentJob = await prisma.videoJob.findUnique({ where: { id: jobId } });
           if (!currentJob) return;
 
-          const matchedVideoUrl = getMockVideoByPrompt(currentJob.prompt);
+          const matchedUrl = currentJob.type === 'TEXT_TO_IMAGE' 
+            ? getMockImageByPrompt(currentJob.prompt)
+            : getMockVideoByPrompt(currentJob.prompt);
 
           await prisma.videoJob.update({
             where: { id: jobId },
             data: {
               status: 'COMPLETED',
-              videoUrl: matchedVideoUrl
+              videoUrl: matchedUrl
             }
           });
         } catch (err) {
@@ -246,7 +275,25 @@ async function triggerVideoGeneration(jobId) {
       const currentJob = await prisma.videoJob.findUnique({ where: { id: jobId } });
       
       let prediction;
-      if (currentJob.type === 'IMAGE_TO_VIDEO' && currentJob.imageInput) {
+      if (currentJob.type === 'TEXT_TO_IMAGE') {
+        // Text-to-Image: Pollinations.ai (Free, immediate generation via URL)
+        const width = currentJob.ratio === '9:16' ? 576 : (currentJob.ratio === '1:1' ? 1024 : 1024);
+        const height = currentJob.ratio === '9:16' ? 1024 : (currentJob.ratio === '1:1' ? 1024 : 576);
+        const seed = Math.floor(Math.random() * 1000000);
+        
+        // nologo=true removes the watermark if possible, or keeps it clean
+        const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(currentJob.prompt)}?width=${width}&height=${height}&seed=${seed}&nologo=true`;
+        
+        await prisma.videoJob.update({
+          where: { id: jobId },
+          data: {
+            status: 'COMPLETED',
+            videoUrl: pollinationsUrl
+          }
+        });
+        
+        return; // Job is completed instantly, no need to poll
+      } else if (currentJob.type === 'IMAGE_TO_VIDEO' && currentJob.imageInput) {
         // Image-to-Video: Stable Video Diffusion or similar SVD model on Replicate
         // Model: stability-ai/stable-video-diffusion:3f0457648318a50981b43e5c3c17fd4aa419f209679a0ec3db0826e9166f49f2
         const backendUrl = process.env.BACKEND_URL || `http://localhost:${process.env.PORT || 5000}`;
