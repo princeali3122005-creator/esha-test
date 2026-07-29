@@ -114,17 +114,8 @@ router.post('/generate', authenticateToken, upload.single('image'), async (req, 
   const creditCost = 10;
   
   try {
-    // Check credits
+    // Credit restriction removed
     const user = await prisma.user.findUnique({ where: { id: userId } });
-    if (user.credits < creditCost) {
-      return res.status(400).json({ error: 'Insufficient credits. Please top up.' });
-    }
-
-    // Deduct credits
-    await prisma.user.update({
-      where: { id: userId },
-      data: { credits: user.credits - creditCost }
-    });
 
     const imageInputPath = req.file ? `/uploads/${req.file.filename}` : null;
 
@@ -147,7 +138,7 @@ router.post('/generate', authenticateToken, upload.single('image'), async (req, 
     res.status(202).json({
       message: 'Video generation task scheduled',
       jobId: job.id,
-      creditsRemaining: user.credits - creditCost
+      creditsRemaining: user.credits
     });
   } catch (error) {
     console.error('Generation initiation error:', error);
@@ -301,9 +292,9 @@ async function triggerVideoGeneration(jobId) {
           ? currentJob.imageInput 
           : `${backendUrl}${currentJob.imageInput}`;
 
-        prediction = await replicate.deployments.predictions.create({
+        prediction = await replicate.predictions.create({
           // Run stability-ai/stable-video-diffusion model
-          version: "3f0457648318a50981b43e5c3c17fd4aa419f209679a0ec3db0826e9166f49f2",
+          model: "stability-ai/stable-video-diffusion",
           input: {
             input_image: inputImageUrl,
             video_length: currentJob.duration === 14 ? "14_frames_with_svd_xt" : "25_frames_with_svd_xt",
@@ -312,9 +303,9 @@ async function triggerVideoGeneration(jobId) {
         });
       } else {
         // Text-to-Video: hunyuan-video or cogvideox on Replicate
-        // Model: lucataco/hunyuan-video:85526aa4a057073eecb5e3d74f200c9e657c7a1068019b8893d56aebaa2221b6
+        // Model: lucataco/hunyuan-video
         prediction = await replicate.predictions.create({
-          version: "85526aa4a057073eecb5e3d74f200c9e657c7a1068019b8893d56aebaa2221b6",
+          model: "lucataco/hunyuan-video",
           input: {
             prompt: currentJob.prompt,
             aspect_ratio: currentJob.ratio || "16:9",
